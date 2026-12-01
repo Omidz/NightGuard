@@ -124,7 +124,7 @@ Once NightGuard is running you can always switch to an action of the **same or m
 On your first sign-in each day, NightGuard pops up with:
 
 - **A verdict on last night.** Off before bedtime? Applause. NightGuard had to step in? A gentle roast and a fresh start. Free night? Hope it was fun.
-- **Your streak:** clean nights in a row. A *clean night* means you were off before bedtime and stayed off, so the bouncer never had to step in. Free nights don't break the streak.
+- **Your streak:** clean nights in a row. A *clean night* means the bouncer never had to step in: you were off by bedtime, or you clicked "Shut down now" on the countdown and went to bed yourself. It only breaks if the countdown runs out on you while you're still on the PC. Free nights don't break the streak. (Your commitment counts nights since you signed it, clean or not, so it can say "night 5 of 66" while your streak starts over.)
 - **An optional mood (1 to 5) and three good things from yesterday**, saved to your journal. Or click Skip. No guilt trips. Well, small ones. Travel-size.
 
 ### 🏅 Badges
@@ -328,7 +328,7 @@ Set your own bedtime and unlock time per night. Any time works, as long as there
 With Shutdown, yes, after the countdown. With Hibernate (the default) your game is usually still there when you switch the PC back on, but don't bet your save file on it. That's why there are warnings. Save at the 5-minute warning. 🙂
 
 **Will the warnings show up over my fullscreen game?**
-The bedtime countdown will. It takes over the whole screen your game is on, and if a game in *exclusive* fullscreen keeps it hidden, NightGuard minimises the game. It stays full screen until the end, and closing it doesn't stop it. Done already and don't want to wait? Click "Shut down now" (or "Hibernate now", and so on) twice, and it happens straight away. The earlier warnings are always-on-top popups that pull themselves to the front, with a sound and a Windows notification as backup. They get through *borderless* fullscreen (most games today); in *exclusive* fullscreen you'll at least hear them. Tip: switch your game to borderless or windowed fullscreen to see every warning.
+The bedtime countdown will. It takes over the whole screen your game is on, and if a game in *exclusive* fullscreen keeps it hidden, NightGuard minimises the game. It stays full screen until the end, and closing it doesn't stop it. Done already and don't want to wait? Click "Shut down now" twice and the PC shuts down straight away, whatever your bedtime action is. Bonus: going to bed yourself keeps your streak alive. The earlier warnings are always-on-top popups that pull themselves to the front, with a sound and a Windows notification as backup. They get through *borderless* fullscreen (most games today); in *exclusive* fullscreen you'll at least hear them. Tip: switch your game to borderless or windowed fullscreen to see every warning.
 
 **Can I delete the installer I downloaded?**
 Yes. NightGuard is installed in `C:\Program Files\NightGuard` and runs from there.

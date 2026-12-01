@@ -14,7 +14,7 @@ namespace NightGuard.App;
 ///  - It takes over the whole screen the game is on. If a game in exclusive fullscreen keeps it
 ///    hidden, the game is minimised (it's about to be shut down anyway).
 ///  - It stays full screen until the end, and can't be closed (Alt+F4 does nothing).
-///  - "Shut down now" (or hibernate, sleep...) skips the wait: two clicks, so it's never an accident.
+///  - "Shut down now" skips the wait and shuts the PC down: two clicks, so it's never an accident.
 /// It's only a heads-up: the service does the bedtime action when time is up, whatever happens here.
 /// </summary>
 public partial class CountdownWindow : Window
@@ -31,16 +31,8 @@ public partial class CountdownWindow : Window
     private readonly Func<Task<bool>>? _actNow;
     private DateTime _armedUntil = DateTime.MinValue;
 
-    /// <summary>The button text for doing the bedtime action right away.</summary>
-    public static string ActNowLabel(string actionWord) => actionWord switch
-    {
-        "shut down" => "\U0001F480  Shut down now",
-        "hibernate" => "\U0001F634  Hibernate now",
-        "go to sleep" => "\U0001F4A4  Sleep now",
-        "lock" => "\U0001F512  Lock now",
-        "sign you out" => "\U0001F44B  Sign out now",
-        _ => "\u23E9  Do it now",
-    };
+    /// <summary>The button text for going to bed right away. It always shuts down, whatever the bedtime action is.</summary>
+    public static string ActNowLabel(string actionWord) => "\U0001F319  Shut down now";
 
     public CountdownWindow(int seconds, string actionWord, string why, bool preview, Func<Task<bool>>? actNow = null)
     {
@@ -142,7 +134,7 @@ public partial class CountdownWindow : Window
     private void ShowFull() =>
         SetWindowPos(_hwnd, new IntPtr(-1), _screen.X, _screen.Y, _screen.Width, _screen.Height, 0x0040 /* SWP_SHOWWINDOW */);
 
-    // ---- Do it now: first click arms the button, a second click within 4 seconds confirms ----
+    // ---- Shut down now: first click arms the button, a second click within 4 seconds confirms ----
     private async void ActNow_Click(object sender, RoutedEventArgs e)
     {
         if (DateTime.UtcNow > _armedUntil)

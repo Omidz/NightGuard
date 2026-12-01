@@ -35,8 +35,13 @@ internal sealed partial class Engine
 
     /// <summary>A countdown this far past its end was interrupted (sleep, hibernate) and must not act.</summary>
     private static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(30);
+    // Hibernating can take a couple of minutes; a countdown that starts this soon after the last one is a repeat
+    private static readonly TimeSpan RepeatWindow = TimeSpan.FromMinutes(3);
 
-    private sealed record Pending(DateTime DueUtc, string Action, string Reason);
+    // SomeoneThere: a person was using the PC when the countdown started. Voluntary: they clicked
+    // "Shut down now". Repeat: it started right after NightGuard's last bedtime action (the PC was
+    // probably still shutting down or hibernating), so it says nothing new about the night.
+    private sealed record Pending(DateTime DueUtc, string Action, string Reason, DateTime Evening, bool SomeoneThere, bool Repeat, bool Voluntary = false);
     private Pending? _bedtimePending;
     private DateTime? _lastBedtimeActionUtc;
     private Pending? _screenShutdown;
@@ -235,6 +240,9 @@ internal sealed partial class Engine
             }
             _bedtimePending = null;
             _lastBedtimeActionUtc = utc;
+            // The countdown ran out on someone who was still on the PC: the bouncer stepped in, so no
+            // clean night for the streak. Going to bed yourself ("Shut down now") doesn't count.
+            if (p.SomeoneThere && !p.Voluntary && !p.Repeat) _store.AddSteppedIn(p.Evening);
             switch (p.Action)
             {
                 case "Lock":
@@ -258,13 +266,12 @@ internal sealed partial class Engine
         if (cfg.Action == "Lock" && inUse.Count == 0) return;
         if (cfg.Action == "SignOut" && sessions.Count == 0) return;
 
-        // Someone was actually using the PC during a locked night: no "clean night" for the streak.
-        // A PC woken from sleep to the lock screen doesn't count.
-        if (inUse.Count > 0) _store.AddSteppedIn(night.Evening);
-
+        // Whether this night still counts as clean is decided when the countdown ends (see above).
+        // A PC woken from sleep to the lock screen doesn't count as someone being there.
         var secs = Math.Clamp(cfg.CountdownSeconds, 15, 600);
         var reason = $"it's past bedtime ({night.Start:HH:mm}); locked until {night.End:HH:mm}";
-        _bedtimePending = new Pending(utc.AddSeconds(secs), cfg.Action, reason);
+        var repeat = _lastBedtimeActionUtc is { } prev && utc - prev < RepeatWindow;
+        _bedtimePending = new Pending(utc.AddSeconds(secs), cfg.Action, reason, night.Evening, inUse.Count > 0, repeat);
         _store.Log($"bedtime: {cfg.Action} in {secs} s ({reason})");
         var ev = new AgentEvent
         {
@@ -348,7 +355,7 @@ internal sealed partial class Engine
         }
         if (r.ShutdownInMinutes is { } mins)
         {
-            _screenShutdown = new Pending(DateTime.UtcNow.AddMinutes(mins), "Shutdown", "screen time for today is used up");
+            _screenShutdown = new Pending(DateTime.UtcNow.AddMinutes(mins), "Shutdown", "screen time for today is used up", DateTime.Today, false, false);
             _store.Log($"screen time: limit reached, shutting down in {mins} min");
         }
         try { _store.WriteUsage(_usage); } catch (Exception e) { _store.Log($"could not save screen time usage: {e.Message}"); }
