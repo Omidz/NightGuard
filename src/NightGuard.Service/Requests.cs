@@ -318,14 +318,15 @@ internal sealed partial class Engine
     }
 
     /// <summary>
-    /// "Do it now" on the bedtime countdown. Only ends a countdown that is already running, so it can
-    /// only make bedtime come sooner, never later.
+    /// "Shut down now" on the bedtime countdown. Only ends a countdown that is already running, so it
+    /// can only make bedtime come sooner, never later. It always shuts down (the strongest action),
+    /// whatever the bedtime action is, and the night still counts as clean: you went to bed yourself.
     /// </summary>
     private IpcResponse ActNow(ClientInfo client)
     {
         if (_bedtimePending is not { } p) return IpcResponse.Fail(ErrorKinds.Invalid, "There's no bedtime countdown running.");
-        _bedtimePending = p with { DueUtc = DateTime.UtcNow };
-        _store.Log($"bedtime: {client.UserName} chose not to wait for the countdown");
+        _bedtimePending = p with { DueUtc = DateTime.UtcNow, Action = "Shutdown", Voluntary = true };
+        _store.Log($"bedtime: {client.UserName} chose to shut down now");
         _ = Task.Run(async () => { await Task.Delay(200).ConfigureAwait(false); await TickAsync().ConfigureAwait(false); });
         return IpcResponse.Success("Goodnight!");
     }
