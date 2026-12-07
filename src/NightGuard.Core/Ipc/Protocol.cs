@@ -147,6 +147,8 @@ public static class AgentEventKinds
 {
     public const string Warning = "warning";
     public const string Countdown = "countdown";
+    /// <summary>The countdown on screen no longer applies (the PC slept, or the night is over): close it.</summary>
+    public const string CountdownCancelled = "countdownCancelled";
     public const string Notice = "notice";
     public const string CheckIn = "checkIn";
     public const string Exit = "exit";

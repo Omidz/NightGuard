@@ -30,8 +30,10 @@ internal static class SystemTasks
 
     // ---------------------------------------------------------------- watchdog
     /// <summary>
-    /// A SYSTEM task that starts the service at boot and every 5 minutes, in case someone stopped it.
-    /// Starting a service that is already running does nothing.
+    /// A SYSTEM task that starts the service at boot and every 5 minutes, in case someone stopped it
+    /// (and puts its start type back to Automatic first, in case someone changed that).
+    /// Starting a service that is already running does nothing. The service checks every minute that
+    /// this task is still there and switched on, and puts it back if not (see <see cref="WatchdogState"/>).
     /// </summary>
     public static void EnsureWatchdog(Store store)
     {
@@ -56,7 +58,7 @@ internal static class SystemTasks
                 <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>
                 <Enabled>true</Enabled>
               </Settings>
-              <Actions Context="Author"><Exec><Command>{Path.Combine(System32, "sc.exe")}</Command><Arguments>start {ServiceName}</Arguments></Exec></Actions>
+              <Actions Context="Author"><Exec><Command>{Path.Combine(System32, "cmd.exe")}</Command><Arguments>/d /c {Path.Combine(System32, "sc.exe")} config {ServiceName} start= auto &amp; {Path.Combine(System32, "sc.exe")} start {ServiceName}</Arguments></Exec></Actions>
             </Task>
             """;
         var file = Path.Combine(store.Dir, "watchdog.xml");
@@ -68,6 +70,61 @@ internal static class SystemTasks
         }
         catch (Exception e) { store.Log($"watchdog task could not be created: {e.Message}"); }
         finally { Store.TryDelete(file); }
+    }
+
+    public enum TaskState { Ok, Disabled, Missing, Unknown }
+
+    /// <summary>Is the watchdog task still there and switched on?</summary>
+    public static TaskState WatchdogState()
+    {
+        try
+        {
+            var t = Type.GetTypeFromProgID("Schedule.Service");
+            if (t is null) return TaskState.Unknown;
+            dynamic svc = Activator.CreateInstance(t)!;
+            svc.Connect();
+            dynamic task;
+            try { task = svc.GetFolder("\\" + TaskFolder).GetTask(WatchdogTask); } catch { return TaskState.Missing; }
+            return (bool)task.Enabled ? TaskState.Ok : TaskState.Disabled;
+        }
+        catch { return TaskState.Unknown; }
+    }
+
+    // ---------------------------------------------------------------- the service itself
+    /// <summary>
+    /// Who may do what to the NightGuard service. SYSTEM (that's NightGuard itself, Windows Installer
+    /// and the watchdog) gets everything. Administrators can look at it and start it, but not stop it,
+    /// change its settings or delete it, so "net stop NightGuard" or "sc config ... disabled" at 11:59 PM
+    /// just says Access denied. Uninstalling through Windows Installer still works (it runs as SYSTEM).
+    /// Signed-in users can query it, as by default.
+    /// </summary>
+    private const string ServiceSddl =
+        "D:(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)(A;;CCLCSWRPLOCRRC;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)";
+
+    /// <summary>Applies <see cref="ServiceSddl"/> and makes sure the service starts with Windows.</summary>
+    public static void ProtectService(Store store)
+    {
+        try
+        {
+            var (code, output) = Run("sc.exe", $"sdset {ServiceName} {ServiceSddl}");
+            if (code != 0) store.Log($"service permissions could not be set: {output}");
+        }
+        catch (Exception e) { store.Log($"service permissions could not be set: {e.Message}"); }
+        EnsureAutoStart(store);
+    }
+
+    /// <summary>Puts the start type back to Automatic if someone changed it (registry edit, say). True if it had to.</summary>
+    public static bool EnsureAutoStart(Store store)
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{ServiceName}");
+            if (key?.GetValue("Start") is not int start || start == 2 /* automatic */) return false;
+            var (code, output) = Run("sc.exe", $"config {ServiceName} start= auto");
+            if (code != 0) store.Log($"service start type could not be restored: {output}");
+            return code == 0;
+        }
+        catch (Exception e) { store.Log($"service start type could not be checked: {e.Message}"); return false; }
     }
 
     public static void RemoveWatchdog() => Run("schtasks.exe", $"/Delete /TN \"\\{TaskFolder}\\{WatchdogTask}\" /F");
