@@ -30,6 +30,7 @@ public partial class CountdownWindow : Window
     private readonly DispatcherTimer _front = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly Func<Task<bool>>? _actNow;
     private DateTime _armedUntil = DateTime.MinValue;
+    private DateTime _lastTickUtc = DateTime.UtcNow;
 
     /// <summary>The button text for going to bed right away. It always shuts down, whatever the bedtime action is.</summary>
     public static string ActNowLabel(string actionWord) => "\U0001F319  Shut down now";
@@ -89,6 +90,7 @@ public partial class CountdownWindow : Window
     private void Begin()
     {
         SystemSounds.Exclamation.Play();
+        _lastTickUtc = DateTime.UtcNow;
         _tick.Start();
         _front.Start();
         BreakThrough();
@@ -114,6 +116,16 @@ public partial class CountdownWindow : Window
 
     private void Tick()
     {
+        // A tick that comes much later than a second means the PC slept or hibernated in between.
+        // This countdown is old news: close it. (The service sends a fresh one if it's still bedtime.)
+        var utc = DateTime.UtcNow;
+        var gap = utc - _lastTickUtc;
+        _lastTickUtc = utc;
+        if (!_preview && (gap > TimeSpan.FromSeconds(15) || gap < TimeSpan.Zero))
+        {
+            ForceClose();
+            return;
+        }
         _left--;
         if (_left <= 0)
         {

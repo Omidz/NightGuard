@@ -94,9 +94,14 @@ internal sealed partial class Engine
     }
 
     private int _suspendedSinceLastTick;
+    private int _dropCountdowns;
 
     /// <summary>The PC is going to sleep or hibernate (or just woke up).</summary>
-    public void OnSuspendOrResume() => Interlocked.Exchange(ref _suspendedSinceLastTick, 1);
+    public void OnSuspendOrResume()
+    {
+        Interlocked.Exchange(ref _suspendedSinceLastTick, 1);
+        Interlocked.Exchange(ref _dropCountdowns, 1);
+    }
 
     public void OnSessionLock(int sessionId, bool locked)
     {
@@ -127,9 +132,11 @@ internal sealed partial class Engine
     private void Tick()
     {
         var utc = DateTime.UtcNow;
+        var checkTamper = false;
         if (utc - _lastHousekeepingUtc > TimeSpan.FromMinutes(1))
         {
             _lastHousekeepingUtc = utc;
+            checkTamper = true;
             TimeZoneInfo.ClearCachedData();
             CultureInfo.CurrentCulture.ClearCachedData();
             _paths = PathRules.ForThisPc();
@@ -149,6 +156,10 @@ internal sealed partial class Engine
         }
         if (Native.IsSafeMode()) { StandDown("Safe Mode"); return; }
 
+        // Sleep or hibernate in the middle of a countdown: drop it and close it on screen. If it's
+        // still bedtime after waking up, the next lines start a fresh one with the full countdown.
+        if (Interlocked.Exchange(ref _dropCountdowns, 0) == 1) DropCountdowns(Native.UserSessions());
+
         CheckClockJump(utc);
         LoadConfig();
         var sessions = Native.UserSessions();
@@ -160,6 +171,7 @@ internal sealed partial class Engine
 
         var cfg = _cfg!;
         var now = ScheduleClock.Now(cfg, utc);
+        if (checkTamper) CheckTamper(cfg, now, sessions);
         if (ScheduleMath.IsExpired(cfg, now))
         {
             _ = RemoveSelfAsync("the end date has passed. NightGuard kept its promise and is removing itself");
@@ -220,7 +232,11 @@ internal sealed partial class Engine
         var night = ScheduleMath.CurrentNight(cfg, now);
         if (night is null)
         {
-            if (_bedtimePending is not null) _store.Log("bedtime countdown cancelled: the locked night is over");
+            if (_bedtimePending is not null)
+            {
+                _store.Log("bedtime countdown cancelled: the locked night is over");
+                _ = _agents.SendAsync(new AgentEvent { Kind = AgentEventKinds.CountdownCancelled });
+            }
             _bedtimePending = null;
             _lastBedtimeActionUtc = null;
             return;
@@ -229,8 +245,9 @@ internal sealed partial class Engine
         if (_bedtimePending is { } p)
         {
             if (utc < p.DueUtc) return;
-            // Long overdue means the PC slept or hibernated mid-countdown: never act without a fresh
-            // warning. Drop it; the next tick starts a new countdown if it's still bedtime.
+            // Long overdue means the PC slept or hibernated mid-countdown (and the sleep notice got
+            // lost): never act without a fresh warning. Drop it; the next tick starts a new countdown
+            // if it's still bedtime.
             if (utc - p.DueUtc > StaleAfter)
             {
                 _store.Log("bedtime countdown was interrupted by sleep; starting a fresh one");
@@ -359,6 +376,58 @@ internal sealed partial class Engine
             _store.Log($"screen time: limit reached, shutting down in {mins} min");
         }
         try { _store.WriteUsage(_usage); } catch (Exception e) { _store.Log($"could not save screen time usage: {e.Message}"); }
+    }
+
+    // ================================================================ sleep and hibernate
+    private void DropCountdowns(List<Native.SessionInfo> sessions)
+    {
+        if (_bedtimePending is not null)
+        {
+            _store.Log("bedtime countdown interrupted by sleep or hibernate; dropped (a fresh one starts if it's still bedtime)");
+            _bedtimePending = null;
+            _lastBedtimeActionUtc = null;
+        }
+        if (_screenShutdown is not null) { _store.Log("screen time shutdown interrupted by sleep; dropped"); _screenShutdown = null; }
+        _screenLockDueUtc = null;
+        // Always tell the apps, even with nothing pending here: a countdown window may still be on
+        // screen from just before NightGuard's own hibernate, and it shouldn't greet you in the morning.
+        _ = _agents.SendAsync(new AgentEvent { Kind = AgentEventKinds.CountdownCancelled });
+    }
+
+    // ================================================================ tampering
+    private SystemTasks.TaskState _lastWatchdogState = SystemTasks.TaskState.Ok;
+
+    /// <summary>
+    /// Once a minute: is the watchdog task still there and switched on, and does the service still
+    /// start with Windows? If not, put them back. Doing it during a locked night counts as the bouncer
+    /// stepping in (no clean night for the streak), same as the countdown running out on you.
+    /// </summary>
+    private void CheckTamper(NightGuardConfig cfg, DateTime now, List<Native.SessionInfo> sessions)
+    {
+        var what = new List<string>();
+        var state = SystemTasks.WatchdogState();
+        if (state is SystemTasks.TaskState.Disabled or SystemTasks.TaskState.Missing)
+        {
+            SystemTasks.EnsureWatchdog(_store);
+            var after = SystemTasks.WatchdogState();
+            if (after == SystemTasks.TaskState.Ok || _lastWatchdogState == SystemTasks.TaskState.Ok)
+                what.Add(state == SystemTasks.TaskState.Disabled ? "the watchdog task was switched off" : "the watchdog task was deleted");
+            _lastWatchdogState = after;
+        }
+        else _lastWatchdogState = state;
+        if (SystemTasks.EnsureAutoStart(_store)) what.Add("the service was set not to start with Windows");
+        if (what.Count == 0) return;
+
+        var summary = string.Join(" and ", what);
+        _store.Log($"tampering: {summary}; put back");
+        var night = ScheduleMath.CurrentNight(cfg, now);
+        if (night is not null) _store.AddSteppedIn(night.Evening);
+        _ = _agents.SendWithFallbackAsync(new AgentEvent
+        {
+            Kind = AgentEventKinds.Notice, Title = "Nice try \U0001F989",
+            Text = $"Someone tried to sneak past NightGuard: {summary}. It's back on.{(night is null ? "" : " Tonight won't count as a clean night.")}",
+            Sound = true, AutoCloseSeconds = 60,
+        }, sessions);
     }
 
     // ================================================================ clock jumps

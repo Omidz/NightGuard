@@ -49,7 +49,7 @@ Needs 64-bit Windows 10 or 11. Nothing else to install: the installer brings eve
 - **30, 10 and 5 minutes before bedtime:** a popup (with a sound) jumps in front of whatever you're doing and tells you to wrap up and save. The final call reminds you of your why and your plan.
 - **At bedtime:** a full-screen 60-second countdown (even over your game), then the PC hibernates. Your open stuff is saved to disk, usually.
 - **Switch it back on before unlock time?** About a minute later: countdown, hibernate. Repeat until you give up and sleep. 😴
-- **After unlock time:** your PC is back to normal, and your apps are where you left them. Waking it from last night's hibernate won't set off a leftover countdown: anything NightGuard started before the PC went to sleep is cancelled on wake-up, and it double-checks the clock before it ever acts.
+- **After unlock time:** your PC is back to normal, and your apps are where you left them. Waking it from last night's hibernate won't drop you into the last few seconds of a leftover countdown: any countdown in progress (the one on screen included) is cancelled when the PC goes to sleep, and it double-checks the clock before it ever acts. Woke it up while it's still bedtime? You get a fresh, full countdown, not an instant hibernate.
 - **Your first sign-in of the day:** a morning check-in pops up to congratulate you (or gently roast you), shows your streak, and lets you log your mood. Or just click Skip.
 
 ### 🧪 Not sure yet? Test drive it first
@@ -175,10 +175,12 @@ Turn them on in the Game and screen time step. **Game time** and **screen time**
 - **Trusted-person mode on?** Your trusted person's code skips the cool-off (for changes and uninstall).
 - **Night mode** still applies: during the last hour before bedtime and through the night, nothing can be changed at all.
 
-- **Closing the app does nothing.** The guarding is done by a Windows service. If the tray app is closed or killed, the service starts it again; if the service is stopped, a watchdog starts it again within 5 minutes, and Windows restarts it if it crashes.
+- **Closing the app does nothing.** The guarding is done by a Windows service. If the tray app is closed or killed, the service starts it again, and Windows restarts the service within seconds if it's killed or crashes.
+- **The service doesn't take orders from admins either.** `net stop NightGuard`, `sc config NightGuard start= disabled` and friends just say *Access denied*, even in an admin PowerShell. Only Windows itself (SYSTEM) and the uninstaller can stop it.
+- **The watchdog watches back.** A scheduled task (`\NightGuard\Watchdog`) starts the service at boot and every 5 minutes, and the service checks every minute that the watchdog is still there and switched on. Disable it or delete it and it's back within a minute, along with a "Nice try 🦉" popup. If the service was set not to start with Windows, that's put back too. Do it during locked hours and that night doesn't count as clean on your streak. Sneaky gets you nothing but a sad owl.
 - **Moving the clock forward** while NightGuard runs doesn't shorten the cool-off: the request moves forward by the same amount. Changing the time zone doesn't move bedtime (see [time zones](#-settings)).
 
-A Windows administrator can still [remove NightGuard by hand](#-removing-it-by-hand-last-resort). For the strictest setup, use a standard (non-admin) Windows account day to day and let someone you trust keep the admin password.
+A determined Windows administrator can still [remove NightGuard by hand](#-removing-it-by-hand-last-resort): it takes several steps on purpose, and it's a removal, not a "skip tonight". For the strictest setup, use a standard (non-admin) Windows account day to day and let someone you trust keep the admin password.
 
 What a standard account can't do to dodge it: stop the service, change NightGuard's files or settings, change the clock, outrun it with the time zone (NightGuard pins the time zone of your last save), cancel the bedtime shutdown, or close the countdown to skip it. What still gets past it: Safe Mode, changing the clock in the BIOS, and for app blocking, copying the app somewhere else.
 
@@ -232,12 +234,12 @@ Things that still work without the code, so you're never truly stuck:
 
 These reduce the risk; they're not a guarantee (see the warning at the top).
 
-- It only creates its own Windows service (`NightGuard`), one watchdog scheduled task (in a `NightGuard` folder in Task Scheduler), its own firewall rules (group `NightGuard`), one marked section in the hosts file, its program folder `C:\Program Files\NightGuard`, its data folder `C:\ProgramData\NightGuard` (settings, log and journal live there), and shortcuts. The only Windows setting it may change is turning hibernate on, and only if you say yes. Nothing touches boot settings, drivers, accounts, or your network setup.
+- It only creates its own Windows service (`NightGuard`), one watchdog scheduled task (in a `NightGuard` folder in Task Scheduler; it also sets NightGuard's own service back to starting with Windows if that was changed), its own firewall rules (group `NightGuard`), one marked section in the hosts file, its program folder `C:\Program Files\NightGuard`, its data folder `C:\ProgramData\NightGuard` (settings, log and journal live there), and shortcuts. The only Windows setting it may change is turning hibernate on, and only if you say yes. (It also sets who may stop its *own* service: only SYSTEM. Windows Installer runs as SYSTEM, so uninstalling always works.) Nothing touches boot settings, drivers, accounts, or your network setup.
 - Settings that could cause a shutdown loop are refused: a night can be at most 16 hours, and there must be at least 6 free hours between nights.
 - There's always a countdown of at least 15 seconds before anything happens.
 - **Damaged settings or a wrong clock?** NightGuard does nothing rather than risk a shutdown loop. If the settings file can't be read, or the clock is earlier than when the settings were saved (for example after a BIOS reset), it stands down and writes why in the log.
 - **Safe Mode is always safe:** the service doesn't run in Safe Mode, and would do nothing there if it did.
-- **Resume-safe.** Every countdown is timed by the real clock. If the PC goes to sleep or hibernates in the middle of one, that countdown is dropped when it wakes up, and a fresh check decides what (if anything) happens. So hibernating at midnight and switching on at 10 AM gives you a normal morning, not a surprise hibernate.
+- **Resume-safe.** Every countdown is timed by the real clock. If the PC goes to sleep or hibernates in the middle of one, that countdown is dropped and the countdown screen closes (and if the PC was asleep anyway, the screen notices the time jump and closes itself). After waking up, a fresh check decides what (if anything) happens, and if it's still bedtime you get a full new countdown. So hibernating at midnight and switching on at 10 AM gives you a normal morning, not a surprise hibernate.
 - If blocking hits an error, it removes the blocks rather than leaving things half-blocked.
 
 ### 🔧 Removing it by hand (last resort)
@@ -255,7 +257,10 @@ If even that fails, this removes everything step by step:
 
 ```powershell
 Get-ScheduledTask -TaskPath '\NightGuard\' | Unregister-ScheduledTask -Confirm:$false
-Stop-Service NightGuard -Force; sc.exe delete NightGuard
+# Only SYSTEM may stop or delete the NightGuard service, so borrow SYSTEM for a moment
+$a = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument '/c sc.exe stop NightGuard & sc.exe delete NightGuard'
+Register-ScheduledTask -TaskName 'NightGuard-Removal' -Action $a -User 'NT AUTHORITY\SYSTEM' -RunLevel Highest -Force | Start-ScheduledTask
+Start-Sleep 10; Unregister-ScheduledTask -TaskName 'NightGuard-Removal' -Confirm:$false
 Get-Process NightGuard -ErrorAction SilentlyContinue | Stop-Process -Force
 Get-NetFirewallRule -Group 'NightGuard' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 $h = "$env:SystemRoot\System32\drivers\etc\hosts"
@@ -264,7 +269,7 @@ cmd /c rmdir /s /q "$env:ProgramData\NightGuard" "$env:ProgramFiles\NightGuard"
 Remove-Item "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\NightGuard*.lnk", "$env:PUBLIC\Desktop\NightGuard.lnk" -ErrorAction SilentlyContinue
 ```
 
-If it's during locked hours, boot into Safe Mode first (hold Shift while clicking Restart > Troubleshoot > Advanced options > Startup Settings > Restart > 4) and run it there.
+If it's during locked hours, boot into Safe Mode first (hold Shift while clicking Restart > Troubleshoot > Advanced options > Startup Settings > Restart > 4) and run it there. If `Get-Service NightGuard` still finds the service afterwards, delete its entry with `Remove-Item HKLM:\SYSTEM\CurrentControlSet\Services\NightGuard -Recurse` and restart.
 
 ---
 
@@ -332,6 +337,12 @@ The bedtime countdown will. It takes over the whole screen your game is on, and 
 
 **Can I delete the installer I downloaded?**
 Yes. NightGuard is installed in `C:\Program Files\NightGuard` and runs from there.
+
+**Can't an admin just switch off the scheduled task, or `shutdown /a` the countdown?**
+Not any more. Switching off or deleting the watchdog task is undone within a minute (with a "Nice try" popup, and no clean night if it's past bedtime). The service itself can't be stopped or reconfigured from an admin prompt. And `shutdown /a` has nothing to cancel: the countdown is NightGuard's own, and when it ends the shutdown happens immediately. If something does stop it anyway, NightGuard notices you're still up and starts a fresh countdown a minute later. The only way out is a full [removal by hand](#-removing-it-by-hand-last-resort), which is a lot of effort for one more round of ranked.
+
+**My PC slept or hibernated in the middle of the countdown. Now what?**
+When it wakes up, the old countdown is gone, not frozen at "3 seconds". If it's still bedtime, you get a fresh, full countdown (so you can save); if it's morning, nothing happens at all.
 
 **I closed the tray icon / killed NightGuard in Task Manager. Is it off now?**
 No. The tray app only shows things; the Windows service does the guarding, and it starts the tray app again within seconds.

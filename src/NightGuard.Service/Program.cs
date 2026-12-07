@@ -66,6 +66,7 @@ internal sealed class GuardService : ServiceBase
         _store.Log($"service started (version {_engine.Version})");
         try { SystemTasks.MigrateOldVersions(_store); } catch (Exception e) { _store.Log($"migration error: {e.Message}"); }
         SystemTasks.EnsureWatchdog(_store);
+        SystemTasks.ProtectService(_store);
         var pipes = new PipeServer(_engine, _agents, _store);
         _pipe = Task.Run(() => pipes.RunAsync(_cts.Token));
         _loop = Task.Run(LoopAsync);
@@ -112,8 +113,14 @@ internal sealed class GuardService : ServiceBase
 
     protected override bool OnPowerEvent(PowerBroadcastStatus powerStatus)
     {
-        if (powerStatus is PowerBroadcastStatus.Suspend) _engine.OnSuspendOrResume();
-        // Back from sleep or hibernate: check straight away (switching on at 2 AM gets the countdown again)
+        // Going to sleep or hibernate: any countdown in progress is dropped (and closed on screen), so
+        // waking up never lands you in the middle of an old one.
+        if (powerStatus is PowerBroadcastStatus.Suspend)
+        {
+            _engine.OnSuspendOrResume();
+            _ = _engine.TickAsync();
+        }
+        // Back from sleep or hibernate: check straight away (switching on at 2 AM gets a fresh countdown)
         if (powerStatus is PowerBroadcastStatus.ResumeAutomatic or PowerBroadcastStatus.ResumeSuspend)
         {
             _engine.OnSuspendOrResume();

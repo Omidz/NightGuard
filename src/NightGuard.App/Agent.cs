@@ -41,6 +41,7 @@ internal sealed class Agent : IDisposable
         showThread.Start();
         _ = Task.Run(ListenAsync);
         SystemEvents.SessionSwitch += OnSessionSwitch;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
         if (openWindow) OpenMain();
         _ = StartupChecksAsync(openWindow);
     }
@@ -144,7 +145,7 @@ internal sealed class Agent : IDisposable
             case AgentEventKinds.Notice:
                 if (ev.Lock) SystemSounds.Exclamation.Play(); else SystemSounds.Asterisk.Play();
                 Balloon("NightGuard", ev.Text);
-                new AlertWindow("Screen time", ev.Text, ev.Lock, ev.AutoCloseSeconds).Show();
+                new AlertWindow(string.IsNullOrEmpty(ev.Title) ? "Screen time" : ev.Title, ev.Text, ev.Lock, ev.AutoCloseSeconds).Show();
                 break;
             case AgentEventKinds.Countdown:
                 Balloon("NightGuard: bedtime", $"This PC will {ev.ActionWord} in {ev.Seconds} seconds. Save now.");
@@ -153,6 +154,9 @@ internal sealed class Agent : IDisposable
                     actNow: async () => (await ServiceClient.SendAsync(Ops.ActNow)).Ok);
                 _countdown.Closed += (_, _) => _countdown = null;
                 _countdown.Show();
+                break;
+            case AgentEventKinds.CountdownCancelled:
+                _countdown?.ForceClose();
                 break;
             case AgentEventKinds.Exit:
                 _app.Shutdown();
@@ -168,6 +172,16 @@ internal sealed class Agent : IDisposable
             _tray?.ShowBalloonTip(10_000, title, flat.Length > 200 ? flat[..200] : flat, Forms.ToolTipIcon.Warning);
         }
         catch { }
+    }
+
+    /// <summary>
+    /// Sleep or hibernate mid-countdown: close it, so waking up doesn't drop you back into the last
+    /// few seconds of an old countdown. If it's still bedtime, the service sends a fresh one.
+    /// </summary>
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode is PowerModes.Suspend or PowerModes.Resume)
+            _app.Dispatcher.BeginInvoke(() => _countdown?.ForceClose());
     }
 
     // ---------------------------------------------------------------- morning check-in
@@ -192,6 +206,7 @@ internal sealed class Agent : IDisposable
     {
         _cts.Cancel();
         SystemEvents.SessionSwitch -= OnSessionSwitch;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         _trayTimer?.Stop();
         if (_tray is not null) { _tray.Visible = false; _tray.Dispose(); }
         _showEvent?.Dispose();
