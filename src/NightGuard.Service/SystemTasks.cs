@@ -30,13 +30,20 @@ internal static class SystemTasks
 
     // ---------------------------------------------------------------- watchdog
     /// <summary>
-    /// A SYSTEM task that starts the service at boot and every 5 minutes, in case someone stopped it
-    /// (and puts its start type back to Automatic first, in case someone changed that).
-    /// Starting a service that is already running does nothing. The service checks every minute that
-    /// this task is still there and switched on, and puts it back if not (see <see cref="WatchdogState"/>).
+    /// A SYSTEM task that starts the service at boot, every minute, and the moment Windows logs that the
+    /// service stopped or was killed (and puts its start type back to Automatic first, in case someone
+    /// changed that). Starting a service that is already running does nothing.
+    /// Registered with <see cref="TaskSddl"/>: administrators can see it and run it, but not switch it
+    /// off, change it or delete it. The service also checks every minute that it's there and switched on,
+    /// and puts it back if not (see <see cref="WatchdogState"/>).
     /// </summary>
     public static void EnsureWatchdog(Store store)
     {
+        var sc = Path.Combine(System32, "sc.exe");
+        // Service Control Manager: 7031/7034 = the service terminated unexpectedly, 7036 = it changed state
+        var query = $"""
+            <QueryList><Query Id="0" Path="System"><Select Path="System">*[System[Provider[@Name='Service Control Manager'] and (EventID=7031 or EventID=7034 or EventID=7036)]] and *[EventData[Data[@Name='param1']='{ServiceName}']]</Select></Query></QueryList>
+            """;
         var xml = $"""
             <?xml version="1.0" encoding="UTF-16"?>
             <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -44,33 +51,47 @@ internal static class SystemTasks
               <Triggers>
                 <BootTrigger><Enabled>true</Enabled></BootTrigger>
                 <TimeTrigger>
-                  <Repetition><Interval>PT5M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+                  <Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
                   <StartBoundary>2024-01-01T00:00:00</StartBoundary>
                   <Enabled>true</Enabled>
                 </TimeTrigger>
+                <EventTrigger>
+                  <Enabled>true</Enabled>
+                  <Subscription>{System.Security.SecurityElement.Escape(query)}</Subscription>
+                </EventTrigger>
               </Triggers>
               <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
               <Settings>
-                <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+                <MultipleInstancesPolicy>Queue</MultipleInstancesPolicy>
                 <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
                 <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
                 <StartWhenAvailable>true</StartWhenAvailable>
                 <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>
                 <Enabled>true</Enabled>
               </Settings>
-              <Actions Context="Author"><Exec><Command>{Path.Combine(System32, "cmd.exe")}</Command><Arguments>/d /c {Path.Combine(System32, "sc.exe")} config {ServiceName} start= auto &amp; {Path.Combine(System32, "sc.exe")} start {ServiceName}</Arguments></Exec></Actions>
+              <Actions Context="Author"><Exec><Command>{Path.Combine(System32, "cmd.exe")}</Command><Arguments>/d /c {sc} config {ServiceName} start= auto &amp; {sc} start {ServiceName}</Arguments></Exec></Actions>
             </Task>
             """;
-        var file = Path.Combine(store.Dir, "watchdog.xml");
         try
         {
-            File.WriteAllText(file, xml, System.Text.Encoding.Unicode);
-            var (code, output) = Run("schtasks.exe", $"/Create /TN \"\\{TaskFolder}\\{WatchdogTask}\" /XML \"{file}\" /F");
-            if (code != 0) store.Log($"watchdog task could not be created: {output}");
+            var t = Type.GetTypeFromProgID("Schedule.Service") ?? throw new InvalidOperationException("Task Scheduler isn't available");
+            dynamic svc = Activator.CreateInstance(t)!;
+            svc.Connect();
+            dynamic folder;
+            try { folder = svc.GetFolder("\\" + TaskFolder); }
+            catch { folder = svc.GetFolder("\\").CreateFolder(TaskFolder, Type.Missing); }
+            // 6 = create or update, 5 = run as a service account (SYSTEM, from the XML)
+            folder.RegisterTask(WatchdogTask, xml, 6, null, null, 5, TaskSddl);
         }
         catch (Exception e) { store.Log($"watchdog task could not be created: {e.Message}"); }
-        finally { Store.TryDelete(file); }
     }
+
+    /// <summary>
+    /// Who may do what to the watchdog task: SYSTEM everything (NightGuard itself and its uninstaller),
+    /// administrators read and run it only, everyone else read it. So Disable-ScheduledTask,
+    /// Unregister-ScheduledTask or the Task Scheduler window just say Access denied.
+    /// </summary>
+    private const string TaskSddl = "D:P(A;;FA;;;SY)(A;;FRFX;;;BA)(A;;FR;;;AU)";
 
     public enum TaskState { Ok, Disabled, Missing, Unknown }
 
@@ -110,6 +131,14 @@ internal static class SystemTasks
             if (code != 0) store.Log($"service permissions could not be set: {output}");
         }
         catch (Exception e) { store.Log($"service permissions could not be set: {e.Message}"); }
+        // If it's killed (Task Manager, taskkill), Windows starts it again after 2 seconds, every time.
+        // failureflag 1: also when it stops itself with an error.
+        try
+        {
+            Run("sc.exe", $"failure {ServiceName} reset= 86400 actions= restart/2000/restart/2000/restart/2000");
+            Run("sc.exe", $"failureflag {ServiceName} 1");
+        }
+        catch { }
         EnsureAutoStart(store);
     }
 

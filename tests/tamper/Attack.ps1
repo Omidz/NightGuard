@@ -48,6 +48,10 @@ Get-ScheduledTask -TaskPath '\NightGuard\' | Disable-ScheduledTask -ErrorAction 
 for ($k = 1; $k -le 5; $k++) { $id = Pid0; if ($id -gt 0) { taskkill.exe /F /PID $id }; Start-Sleep 2 }
 Check 'service back within 60 s after task disabled + repeated kills' (WaitRunning 60)
 
+"--- 7. The service noticed it was force-closed"
+Start-Sleep 70   # tamper checks run once a minute
+Check 'log mentions the force-close' ([bool](Select-String -Path "$env:ProgramData\NightGuard\log.txt" -Pattern 'force-closed' -Quiet))
+
 "--- result"
 Get-Service NightGuard | Format-List Name, Status, StartType
 Get-ScheduledTask -TaskPath '\NightGuard\' -ErrorAction SilentlyContinue | Format-Table TaskName, State
