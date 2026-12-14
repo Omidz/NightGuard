@@ -28,11 +28,13 @@ Check 'start type still Automatic' ((Svc).StartType -eq 'Automatic')
 
 "--- 3. Disable the watchdog task"
 Get-ScheduledTask -TaskPath '\NightGuard\' | Disable-ScheduledTask -ErrorAction SilentlyContinue | Out-Null
+Check 'admin could not disable the watchdog' ((Task).State -in 'Ready', 'Running')
 $back = $false; for ($i = 0; $i -lt 90; $i++) { if ((Task).State -in 'Ready', 'Running') { $back = $true; break }; Start-Sleep 1 }
 Check 'watchdog enabled again within 90 s' $back
 
 "--- 4. Delete the watchdog task"
 Unregister-ScheduledTask -TaskPath '\NightGuard\' -TaskName Watchdog -Confirm:$false -ErrorAction SilentlyContinue
+Check 'admin could not delete the watchdog' ([bool](Task))
 $back = $false; for ($i = 0; $i -lt 90; $i++) { if (Task) { $back = $true; break }; Start-Sleep 1 }
 Check 'watchdog back within 90 s' $back
 

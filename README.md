@@ -175,9 +175,10 @@ Turn them on in the Game and screen time step. **Game time** and **screen time**
 - **Trusted-person mode on?** Your trusted person's code skips the cool-off (for changes and uninstall).
 - **Night mode** still applies: during the last hour before bedtime and through the night, nothing can be changed at all.
 
-- **Closing the app does nothing.** The guarding is done by a Windows service. If the tray app is closed or killed, the service starts it again, and Windows restarts the service within seconds if it's killed or crashes.
+- **Closing the app does nothing.** The guarding is done by a Windows service. If the tray app is closed or killed, the service starts it again.
+- **Ending it in Task Manager does nothing either.** Kill the service and Windows starts it again about 2 seconds later, every single time. If you killed it mid-countdown, the countdown carries on where it was (it doesn't start over, so you can't buy time by killing it every 50 seconds), and you get a "Nice try 🦉" popup.
 - **The service doesn't take orders from admins either.** `net stop NightGuard`, `sc config NightGuard start= disabled` and friends just say *Access denied*, even in an admin PowerShell. Only Windows itself (SYSTEM) and the uninstaller can stop it.
-- **The watchdog watches back.** A scheduled task (`\NightGuard\Watchdog`) starts the service at boot and every 5 minutes, and the service checks every minute that the watchdog is still there and switched on. Disable it or delete it and it's back within a minute, along with a "Nice try 🦉" popup. If the service was set not to start with Windows, that's put back too. Do it during locked hours and that night doesn't count as clean on your streak. Sneaky gets you nothing but a sad owl.
+- **The watchdog watches back.** A scheduled task (`\NightGuard\Watchdog`) starts the service at boot, every minute, and the instant Windows logs that the service stopped. Admins can look at it but can't switch it off or delete it (*Access denied*, again). And if it somehow goes missing anyway, the service puts it back within a minute, along with a "Nice try 🦉" popup. If the service was set not to start with Windows, that's put back too. Do it during locked hours and that night doesn't count as clean on your streak. Sneaky gets you nothing but a sad owl.
 - **Moving the clock forward** while NightGuard runs doesn't shorten the cool-off: the request moves forward by the same amount. Changing the time zone doesn't move bedtime (see [time zones](#-settings)).
 
 A determined Windows administrator can still [remove NightGuard by hand](#-removing-it-by-hand-last-resort): it takes several steps on purpose, and it's a removal, not a "skip tonight". For the strictest setup, use a standard (non-admin) Windows account day to day and let someone you trust keep the admin password.
@@ -234,7 +235,7 @@ Things that still work without the code, so you're never truly stuck:
 
 These reduce the risk; they're not a guarantee (see the warning at the top).
 
-- It only creates its own Windows service (`NightGuard`), one watchdog scheduled task (in a `NightGuard` folder in Task Scheduler; it also sets NightGuard's own service back to starting with Windows if that was changed), its own firewall rules (group `NightGuard`), one marked section in the hosts file, its program folder `C:\Program Files\NightGuard`, its data folder `C:\ProgramData\NightGuard` (settings, log and journal live there), and shortcuts. The only Windows setting it may change is turning hibernate on, and only if you say yes. (It also sets who may stop its *own* service: only SYSTEM. Windows Installer runs as SYSTEM, so uninstalling always works.) Nothing touches boot settings, drivers, accounts, or your network setup.
+- It only creates its own Windows service (`NightGuard`), one watchdog scheduled task (in a `NightGuard` folder in Task Scheduler; it also sets NightGuard's own service back to starting with Windows if that was changed, and only SYSTEM can change or delete it), its own firewall rules (group `NightGuard`), one marked section in the hosts file, its program folder `C:\Program Files\NightGuard`, its data folder `C:\ProgramData\NightGuard` (settings, log and journal live there), and shortcuts. The only Windows setting it may change is turning hibernate on, and only if you say yes. (It also sets who may stop its *own* service and its own task: only SYSTEM. Windows Installer runs as SYSTEM, so uninstalling always works.) Nothing touches boot settings, drivers, accounts, or your network setup.
 - Settings that could cause a shutdown loop are refused: a night can be at most 16 hours, and there must be at least 6 free hours between nights.
 - There's always a countdown of at least 15 seconds before anything happens.
 - **Damaged settings or a wrong clock?** NightGuard does nothing rather than risk a shutdown loop. If the settings file can't be read, or the clock is earlier than when the settings were saved (for example after a BIOS reset), it stands down and writes why in the log.
@@ -256,9 +257,8 @@ That runs the normal uninstaller, which also removes the service, the watchdog t
 If even that fails, this removes everything step by step:
 
 ```powershell
-Get-ScheduledTask -TaskPath '\NightGuard\' | Unregister-ScheduledTask -Confirm:$false
-# Only SYSTEM may stop or delete the NightGuard service, so borrow SYSTEM for a moment
-$a = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument '/c sc.exe stop NightGuard & sc.exe delete NightGuard'
+# Only SYSTEM may remove the watchdog task and stop or delete the NightGuard service, so borrow SYSTEM for a moment
+$a = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument '/c schtasks.exe /Delete /TN \NightGuard\Watchdog /F & sc.exe stop NightGuard & sc.exe delete NightGuard'
 Register-ScheduledTask -TaskName 'NightGuard-Removal' -Action $a -User 'NT AUTHORITY\SYSTEM' -RunLevel Highest -Force | Start-ScheduledTask
 Start-Sleep 10; Unregister-ScheduledTask -TaskName 'NightGuard-Removal' -Confirm:$false
 Get-Process NightGuard -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -338,8 +338,8 @@ The bedtime countdown will. It takes over the whole screen your game is on, and 
 **Can I delete the installer I downloaded?**
 Yes. NightGuard is installed in `C:\Program Files\NightGuard` and runs from there.
 
-**Can't an admin just switch off the scheduled task, or `shutdown /a` the countdown?**
-Not any more. Switching off or deleting the watchdog task is undone within a minute (with a "Nice try" popup, and no clean night if it's past bedtime). The service itself can't be stopped or reconfigured from an admin prompt. And `shutdown /a` has nothing to cancel: the countdown is NightGuard's own, and when it ends the shutdown happens immediately. If something does stop it anyway, NightGuard notices you're still up and starts a fresh countdown a minute later. The only way out is a full [removal by hand](#-removing-it-by-hand-last-resort), which is a lot of effort for one more round of ranked.
+**Can't an admin just switch off the scheduled task, stop the service, end it in Task Manager, or `shutdown /a` the countdown?**
+Not any more. The watchdog task and the service both say *Access denied* to admins: no disabling, deleting, stopping or reconfiguring, whether from PowerShell, the Services window or Task Manager's Services tab. Ending the service process in Task Manager works for about 2 seconds, then Windows brings it back, the countdown picks up where it left off, and the night doesn't count as clean. And `shutdown /a` has nothing to cancel: the countdown is NightGuard's own, and when it ends the shutdown happens immediately. If something does stop it anyway, NightGuard notices you're still up and starts a fresh countdown a minute later. The only way out is a full [removal by hand](#-removing-it-by-hand-last-resort), which is a lot of effort for one more round of ranked.
 
 **My PC slept or hibernated in the middle of the countdown. Now what?**
 When it wakes up, the old countdown is gone, not frozen at "3 seconds". If it's still bedtime, you get a fresh, full countdown (so you can save); if it's morning, nothing happens at all.
