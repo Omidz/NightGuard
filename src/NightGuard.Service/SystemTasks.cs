@@ -82,6 +82,8 @@ internal static class SystemTasks
             catch { folder = svc.GetFolder("\\").CreateFolder(TaskFolder, Type.Missing); }
             // 6 = create or update, 5 = run as a service account (SYSTEM, from the XML)
             folder.RegisterTask(WatchdogTask, xml, 6, null, null, 5, TaskSddl);
+            // Deleting a task is governed by its folder, so lock the folder the same way
+            try { folder.SetSecurityDescriptor(TaskSddl, 0); } catch (Exception e) { store.Log($"task folder permissions could not be set: {e.Message}"); }
         }
         catch (Exception e) { store.Log($"watchdog task could not be created: {e.Message}"); }
     }
