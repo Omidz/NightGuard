@@ -54,6 +54,8 @@ internal sealed class GuardService : ServiceBase
         _engine = new Engine(store, new Blocker(store), _agents);
     }
 
+    private const string RunningFlag = "running.flag";
+
     public void StartForConsole() => OnStart([]);
     public void StopForConsole() => OnStop();
 
@@ -64,6 +66,15 @@ internal sealed class GuardService : ServiceBase
         var flag = Path.Combine(_store.Dir, Engine.UninstallFlag);
         if (File.Exists(flag) && DateTime.Now - File.GetLastWriteTime(flag) > TimeSpan.FromMinutes(10)) Store.TryDelete(flag);
         _store.Log($"service started (version {_engine.Version})");
+        // running.flag is removed when the service stops properly (including when Windows shuts down).
+        // Still there, and Windows has been up a while? It was killed (Task Manager, taskkill).
+        var running = Path.Combine(_store.Dir, RunningFlag);
+        if (File.Exists(running) && Environment.TickCount64 > 3 * 60_000)
+        {
+            _store.Log("the service was force-closed last time; Windows started it again");
+            _engine.StoppedUnexpectedly = true;
+        }
+        try { File.WriteAllText(running, DateTime.Now.ToString("s")); } catch { }
         try { SystemTasks.MigrateOldVersions(_store); } catch (Exception e) { _store.Log($"migration error: {e.Message}"); }
         SystemTasks.EnsureWatchdog(_store);
         SystemTasks.ProtectService(_store);
@@ -88,6 +99,7 @@ internal sealed class GuardService : ServiceBase
     protected override void OnStop()
     {
         if (!_engine.Uninstalling) _store.Log("service stopping");
+        Store.TryDelete(Path.Combine(_store.Dir, RunningFlag));
         _cts.Cancel();
         try { Task.WaitAll([_loop ?? Task.CompletedTask, _pipe ?? Task.CompletedTask], TimeSpan.FromSeconds(5)); } catch { }
     }

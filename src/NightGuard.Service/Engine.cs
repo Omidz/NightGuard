@@ -42,7 +42,29 @@ internal sealed partial class Engine
     // "Shut down now". Repeat: it started right after NightGuard's last bedtime action (the PC was
     // probably still shutting down or hibernating), so it says nothing new about the night.
     private sealed record Pending(DateTime DueUtc, string Action, string Reason, DateTime Evening, bool SomeoneThere, bool Repeat, bool Voluntary = false);
-    private Pending? _bedtimePending;
+    // Kept on disk too (countdown.txt), so killing the service mid-countdown doesn't reset it: when
+    // Windows starts the service again seconds later, it carries on where it was (see RestoreCountdown).
+    private Pending? _bedtimePendingValue;
+    private Pending? _bedtimePending
+    {
+        get => _bedtimePendingValue;
+        set
+        {
+            if (value == _bedtimePendingValue) return;
+            _bedtimePendingValue = value;
+            try
+            {
+                if (value is null) Store.TryDelete(CountdownFile);
+                else _store.WriteAtomic(CountdownFile, value.DueUtc.ToString("o", CultureInfo.InvariantCulture));
+            }
+            catch { }
+        }
+    }
+    private string CountdownFile => Path.Combine(_store.Dir, "countdown.txt");
+    private bool _countdownRestoreChecked;
+
+    /// <summary>Set at start-up when the last run ended without stopping properly (killed) while Windows kept running.</summary>
+    public bool StoppedUnexpectedly { get; set; }
     private DateTime? _lastBedtimeActionUtc;
     private Pending? _screenShutdown;
     private DateTime? _screenLockDueUtc;
@@ -149,6 +171,7 @@ internal sealed partial class Engine
             if (utc - _uninstallStartedUtc > TimeSpan.FromMinutes(15))
             {
                 Store.TryDelete(Path.Combine(_store.Dir, UninstallFlag));
+                Store.TryDelete(Path.Combine(_store.Dir, "running.flag"));   // not a force-close
                 _store.Log("the uninstall didn't finish; restarting and carrying on");
                 Environment.Exit(1);   // the service's recovery settings start it again
             }
@@ -164,6 +187,8 @@ internal sealed partial class Engine
         LoadConfig();
         var sessions = Native.UserSessions();
         _agents.EnsureAgents(sessions);
+        // Before the safety checks: putting the watchdog back is harmless even when NightGuard isn't enforcing
+        if (checkTamper) CheckTamper(utc, sessions);
 
         var why = UnsafeReason(utc);
         if (why is not null) { StandDown(why); return; }
@@ -171,7 +196,6 @@ internal sealed partial class Engine
 
         var cfg = _cfg!;
         var now = ScheduleClock.Now(cfg, utc);
-        if (checkTamper) CheckTamper(cfg, now, sessions);
         if (ScheduleMath.IsExpired(cfg, now))
         {
             _ = RemoveSelfAsync("the end date has passed. NightGuard kept its promise and is removing itself");
@@ -230,6 +254,11 @@ internal sealed partial class Engine
     private void Bedtime(NightGuardConfig cfg, DateTime now, DateTime utc, List<Native.SessionInfo> sessions, HashSet<int> inUse)
     {
         var night = ScheduleMath.CurrentNight(cfg, now);
+        if (!_countdownRestoreChecked)
+        {
+            _countdownRestoreChecked = true;
+            if (RestoreCountdown(cfg, night, utc, sessions, inUse)) return;
+        }
         if (night is null)
         {
             if (_bedtimePending is not null)
@@ -296,6 +325,33 @@ internal sealed partial class Engine
             Why = cfg.Why, Sound = true, Text = $"It's bedtime. This PC will {Defaults.ActionWord(cfg.Action)} in {secs} seconds and stays locked until {night.End.ToString("t", CultureInfo.CurrentCulture)}.",
         };
         _ = _agents.SendWithFallbackAsync(ev, sessions);
+    }
+
+    /// <summary>
+    /// The service was killed mid-countdown and Windows started it again: carry on with the same
+    /// countdown (at least 15 more seconds, so the screen can come back), instead of a fresh full one.
+    /// Only if it's recent: a countdown file from before a power cut or a long time ago is ignored.
+    /// </summary>
+    private bool RestoreCountdown(NightGuardConfig cfg, Night? night, DateTime utc, List<Native.SessionInfo> sessions, HashSet<int> inUse)
+    {
+        string? text = null;
+        try { if (File.Exists(CountdownFile)) text = File.ReadAllText(CountdownFile).Trim(); } catch { }
+        if (text is null) return false;
+        Store.TryDelete(CountdownFile);
+        if (night is null || !DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var due)) return false;
+        due = due.ToUniversalTime();
+        if (utc - due > TimeSpan.FromMinutes(2) || due - utc > TimeSpan.FromMinutes(11)) return false;
+        if (due < utc.AddSeconds(15)) due = utc.AddSeconds(15);
+        var secs = (int)Math.Ceiling((due - utc).TotalSeconds);
+        var reason = $"it's past bedtime ({night.Start:HH:mm}); locked until {night.End:HH:mm}";
+        _bedtimePending = new Pending(due, cfg.Action, reason, night.Evening, inUse.Count > 0, Repeat: false);
+        _store.Log($"bedtime: the service was stopped mid-countdown; carrying on, {cfg.Action} in {secs} s");
+        _ = _agents.SendWithFallbackAsync(new AgentEvent
+        {
+            Kind = AgentEventKinds.Countdown, Title = "Bedtime", Seconds = secs, ActionWord = Defaults.ActionWord(cfg.Action),
+            Why = cfg.Why, Sound = true, Text = $"Nice try. This PC will still {Defaults.ActionWord(cfg.Action)} in {secs} seconds.",
+        }, sessions);
+        return true;
     }
 
     // ================================================================ warnings before bedtime
@@ -402,7 +458,7 @@ internal sealed partial class Engine
     /// start with Windows? If not, put them back. Doing it during a locked night counts as the bouncer
     /// stepping in (no clean night for the streak), same as the countdown running out on you.
     /// </summary>
-    private void CheckTamper(NightGuardConfig cfg, DateTime now, List<Native.SessionInfo> sessions)
+    private void CheckTamper(DateTime utc, List<Native.SessionInfo> sessions)
     {
         var what = new List<string>();
         var state = SystemTasks.WatchdogState();
@@ -416,11 +472,16 @@ internal sealed partial class Engine
         }
         else _lastWatchdogState = state;
         if (SystemTasks.EnsureAutoStart(_store)) what.Add("the service was set not to start with Windows");
+        if (StoppedUnexpectedly)
+        {
+            StoppedUnexpectedly = false;
+            what.Add("NightGuard was force-closed");
+        }
         if (what.Count == 0) return;
 
         var summary = string.Join(" and ", what);
         _store.Log($"tampering: {summary}; put back");
-        var night = ScheduleMath.CurrentNight(cfg, now);
+        var night = _cfg is { } cfg && UnsafeReason(utc) is null ? ScheduleMath.CurrentNight(cfg, ScheduleClock.Now(cfg, utc)) : null;
         if (night is not null) _store.AddSteppedIn(night.Evening);
         _ = _agents.SendWithFallbackAsync(new AgentEvent
         {

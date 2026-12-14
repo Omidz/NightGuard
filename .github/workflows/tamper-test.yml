@@ -1,0 +1,43 @@
+name: Tamper test
+
+# Installs the MSI on a throwaway Windows runner (as an administrator) and tries the ways an admin
+# might switch NightGuard off for the night. With no settings saved, the service enforces nothing,
+# so this never shuts the runner down.
+on:
+  push:
+    branches: ["claude/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tamper:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Build MSI
+        shell: pwsh
+        run: |
+          $out = Join-Path $pwd 'out\publish'
+          $common = @('-c', 'Release', '-r', 'win-x64', '--self-contained', 'true', '-p:DebugType=none', '-o', $out)
+          dotnet publish src/NightGuard.App @common
+          dotnet publish src/NightGuard.Service @common
+          dotnet build installer/NightGuard.Installer.wixproj -c Release -p:PublishDir=$out\ -o out\msi
+      - name: Install
+        shell: pwsh
+        run: |
+          $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/i', (Resolve-Path out\msi\NightGuard.msi), '/qn', '/l*v', 'install.log'
+          "msiexec exit code: $($p.ExitCode)"
+          Start-Sleep 15
+          Get-Service NightGuard | Format-List Name, Status, StartType
+      - name: Try to beat it
+        shell: pwsh
+        run: tests/tamper/Attack.ps1
+      - name: Service log
+        if: always()
+        shell: pwsh
+        run: Get-Content "$env:ProgramData\NightGuard\log.txt" -ErrorAction SilentlyContinue
